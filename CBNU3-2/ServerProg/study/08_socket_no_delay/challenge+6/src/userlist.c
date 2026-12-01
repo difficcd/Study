@@ -12,7 +12,7 @@ user_node * add_user (user_node ** user_list, uint8_t idnum[6], int conn_fd, int
 {
     if (*user_list) {
         for (user_node * i = *user_list ; i->next != NULL ; i = i->next) {
-            if (strcmp(i->idnum, idnum) == 0 && (i->mode == mode)) {
+            if (memcmp(i->idnum, idnum, 6) == 0 && (i->mode == mode)) {
                 return NULL ;
             }
         }
@@ -46,7 +46,7 @@ user_node * find_user (user_node ** user_list, uint8_t idnum[6], int mode)
 {
     user_node * i = NULL ;
     for (i = *user_list ; i != NULL ; i = i->next) {
-        if (strcmp(i->idnum, idnum) == 0 && i->mode == mode) {
+        if (memcmp(i->idnum, idnum, 6) == 0 && i->mode == mode) {
             return i ;
         }
     }

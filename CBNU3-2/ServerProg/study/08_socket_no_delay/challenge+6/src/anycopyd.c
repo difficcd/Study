@@ -13,6 +13,8 @@
 
 #define BACKLOG 2
 #define MAXUSER 10
+#define MAXSEC 100
+
 
 user_node ** user_list;
 volatile sig_atomic_t end = 0;
@@ -90,33 +92,50 @@ void * thread_routine(void * args) {
     pthread_mutex_lock(&user_lock);
     user_node * i;
     user_node * j;
+    int timeout = 0;
+
     if((i = add_user(user_list, idnum, conn_fd, request.type)) != NULL) {
         send_header(conn_fd, OK);
         j = find_user(user_list, idnum, !request.type);
         // SEND 0,  RECV 1  => opposite mode = !type
 
         if(j != NULL) {
+            if((time(NULL) - j->timestamp) > MAXSEC) timeout = 1;
+            pthread_mutex_lock(&j->lock);
             pthread_cond_signal(&j->wait_ready);
+            pthread_mutex_unlock(&j->lock);
             // printf("%d %s full\n", i->mode, i->idnum);
         }
         else {
             pthread_mutex_lock(&i->lock);
+            pthread_mutex_unlock(&user_lock);
             // printf("%d %s waiting\n", i->mode, i->idnum);
             while(j == NULL) {
                 pthread_cond_wait(&i->wait_ready, &i->lock);
                 j = find_user(user_list, idnum, !request.type);
             }
-            printf("%s: sender, receiver coupled!\n", idnum);
+            if((time(NULL) - i->timestamp) > MAXSEC) timeout = 1;
+            else printf("%s: sender, receiver coupled!\n", idnum);
             pthread_mutex_unlock(&i->lock);
+            pthread_mutex_lock(&user_lock);
         }
     }
     else {
-        printf("[server] same idnum already exists\n\n");
+        pthread_mutex_unlock(&user_lock);
+        printf("\n[server] same idnum already exists\n");
         send_header(conn_fd, ERROR);
         close(conn_fd);
         return NULL;
     }
     pthread_mutex_unlock(&user_lock);
+
+    if(timeout) {
+        printf("%s: timeout - fd: %d\n", idnum, conn_fd);
+        send_header(conn_fd, ERROR);
+        close(conn_fd);
+        free(args);
+        return NULL;
+    }
 
     // todo : send READY msg
     send_header(conn_fd, READY);
@@ -137,18 +156,19 @@ void * thread_routine(void * args) {
         }
 
         uint32_t content_len = ntohl(data_req.length);
-        i->content_len = content_len + 1;
-        i->content = malloc(i->content_len);
-        if(recv_bytes(conn_fd, i->content, content_len + 1) < 0) 
+        i->content_len = content_len;
+        i->content = malloc(content_len + 1);
+        if(recv_bytes(conn_fd, i->content, content_len) < 0) 
         {
             send_header(conn_fd, ERROR);
             printf("file receive error - fd: %d\n", conn_fd);
             close(conn_fd);
             return NULL; 
         } // recv data payload == file contents
+        i->content[content_len] = '\0';
 
         pthread_cond_signal(&j->wait_ready);
-        printf("[log] sender's content : %s", i->content);
+        printf("[log] sender's content_len : %d\n", i->content_len);
     }
 
     // todo : send DATA msg + payload to receiver
@@ -165,9 +185,9 @@ void * thread_routine(void * args) {
         send_bytes(conn_fd, (char *) &data_req.type, 1);
         uint32_t send_len = htonl(j->content_len);
         send_bytes(conn_fd, (char *) &send_len     , 4);
-        send_bytes(conn_fd, j->content, j->content_len + 1);
+        send_bytes(conn_fd, j->content, j->content_len);
 
-        printf("[log] receiver's content : %s\n", j->content);
+        printf("[log] receiver's content_len : %d\n", j->content_len);
     }
 
     close(conn_fd);

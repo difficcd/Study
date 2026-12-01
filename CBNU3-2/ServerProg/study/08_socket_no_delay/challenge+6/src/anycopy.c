@@ -99,12 +99,13 @@ void recv_routine(uint8_t idnum[6], char * filepath){
     flag = 1;
     pthread_mutex_unlock(&flag_lock);
 
-    if(recv_bytes(content, content_len + 1) != 0) {
+    if(recv_bytes(content, content_len) != 0) {
         printf("recv_bytes() fails");
         close(conn_fd);
         exit(EXIT_FAILURE);
     }
-    printf("content: %s\n", content);
+    content[content_len] = '\0';
+    // printf("content: %s\n", content);
 
     pthread_mutex_lock(&flag_lock);
     flag = 0;
@@ -113,9 +114,10 @@ void recv_routine(uint8_t idnum[6], char * filepath){
 
     FILE * fp = NULL;
     fp = fopen(filepath, "wb");
-    fwrite(content, 1, content_len + 1, fp);
+    fwrite(content, 1, content_len, fp);
     fclose(fp);
 
+    printf("recv end...\n");
 }
 
 void send_routine(uint8_t idnum[6], char * filepath){
@@ -138,7 +140,7 @@ void send_routine(uint8_t idnum[6], char * filepath){
     printf("stat: %d\n", len);
 
     char * content = malloc(len + 1);
-    fread(content, 1, len + 1, fp);
+    fread(content, 1, len, fp);
     fclose(fp);
     content[len] = '\0';
     
@@ -151,7 +153,7 @@ void send_routine(uint8_t idnum[6], char * filepath){
     flag = 1;
     pthread_mutex_unlock(&flag_lock);
 
-    send_bytes(content, len + 1);
+    send_bytes(content, len);
     
     pthread_mutex_lock(&flag_lock);
     flag = 0;
@@ -242,12 +244,6 @@ int main(int argc, char * argv[]){
     else if(strcmp(mode, "recv") == 0){
         recv_routine(idnum, filepath);
     }
-
-    pthread_mutex_lock(&lock);
-    while(end == 0 || flag == 1){
-        pthread_cond_wait(&wait_end, &lock);
-    }
-    pthread_mutex_unlock(&lock);
 
     close(conn_fd);
     exit(EXIT_SUCCESS);
