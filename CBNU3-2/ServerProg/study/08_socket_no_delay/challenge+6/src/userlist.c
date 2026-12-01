@@ -24,6 +24,8 @@ user_node * add_user (user_node ** user_list, uint8_t idnum[6], int conn_fd, int
 	memcpy(one_node->idnum, idnum, 6) ;
 	one_node->conn_fd = conn_fd ;
     one_node->mode = mode;
+    one_node->content = NULL;
+    one_node->content_len = 0;
     one_node->timestamp = time(NULL);
 	one_node->next = NULL ;
 	one_node->prev = NULL ;
@@ -51,11 +53,11 @@ user_node * find_user (user_node ** user_list, uint8_t idnum[6], int mode)
     return NULL ;
 }
 
-/*
-int delete_user (user_node ** user_list, char * username){
+
+int delete_user (user_node ** user_list, uint8_t idnum[6], int mode){
     if (*user_list == NULL) return 1 ;
 
-	user_node * i = find_user(user_list, username) ;
+	user_node * i = find_user(user_list, idnum, mode) ;
 	if (i == NULL) return 1 ;
 
     if (i->prev != NULL) i->prev->next = i->next ;
@@ -66,4 +68,4 @@ int delete_user (user_node ** user_list, char * username){
 
 	return 0 ;
 }
-*/
+

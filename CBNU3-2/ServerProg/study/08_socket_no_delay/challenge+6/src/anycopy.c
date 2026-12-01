@@ -15,7 +15,12 @@
 #include "anycopy.h"
 
 int conn_fd;
+pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t wait_end = PTHREAD_COND_INITIALIZER;
 
+int flag = 0;
+pthread_mutex_t flag_lock = PTHREAD_MUTEX_INITIALIZER;
+volatile sig_atomic_t end = 0;
 
 int send_bytes(char * buf, int bytes){
     ssize_t current = 0, temp = 0;
@@ -75,23 +80,55 @@ void recv_routine(uint8_t idnum[6], char * filepath){
    sign_in(idnum, RECV);
 
    // todo : recv file contents (DATA message + payload)
+    msg_header data_msg;
+    if(recv_bytes((char *) &data_msg.type,   1) != 0) {
+        printf("recv_bytes() fails");
+        close(conn_fd);
+        exit(EXIT_FAILURE);
+    }
+    if(recv_bytes((char *) &data_msg.length, 4) != 0) {
+        printf("recv_bytes() fails");
+        close(conn_fd);
+        exit(EXIT_FAILURE);
+    }
 
+    uint32_t content_len = ntohl(data_msg.length);
+    char * content = malloc(content_len + 1);
 
+    pthread_mutex_lock(&flag_lock);
+    flag = 1;
+    pthread_mutex_unlock(&flag_lock);
 
+    if(recv_bytes(content, content_len + 1) != 0) {
+        printf("recv_bytes() fails");
+        close(conn_fd);
+        exit(EXIT_FAILURE);
+    }
+    printf("content: %s\n", content);
+
+    pthread_mutex_lock(&flag_lock);
+    flag = 0;
+    pthread_cond_signal(&wait_end);
+    pthread_mutex_unlock(&flag_lock);
+
+    FILE * fp = NULL;
+    fp = fopen(filepath, "wb");
+    fwrite(content, 1, content_len + 1, fp);
+    fclose(fp);
 
 }
 
 void send_routine(uint8_t idnum[6], char * filepath){
 
-    if(fopen(filepath, "rb") == NULL){
-        perror("opendir");
+    FILE * fp = NULL;
+    if((fp = fopen(filepath, "rb")) == NULL){
+        perror("fopen");
         exit(EXIT_FAILURE);
     }
     sign_in(idnum, SEND);
 
-
     // todo : send file contents (DATA message + payload)
-
+    msg_header data_msg;
     struct stat s;
     if(stat(filepath, &s) == -1){
         perror("stat");
@@ -100,16 +137,44 @@ void send_routine(uint8_t idnum[6], char * filepath){
     uint32_t len = s.st_size;
     printf("stat: %d\n", len);
 
+    char * content = malloc(len + 1);
+    fread(content, 1, len + 1, fp);
+    fclose(fp);
+    content[len] = '\0';
+    
+    data_msg.type = DATA;
+    data_msg.length = htonl(len);
+    send_bytes((char *) &data_msg.type,   1);
+    send_bytes((char *) &data_msg.length, 4);
+
+    pthread_mutex_lock(&flag_lock);
+    flag = 1;
+    pthread_mutex_unlock(&flag_lock);
+
+    send_bytes(content, len + 1);
+    
+    pthread_mutex_lock(&flag_lock);
+    flag = 0;
+    pthread_cond_signal(&wait_end);
+    pthread_mutex_unlock(&flag_lock);
 }
 
 void signal_handler(int signum){
-    exit(0);
+
+    if(signum != SIGINT) return;
+    end = 1;
+    pthread_cond_signal(&wait_end);
+
 }
 
 
 int main(int argc, char * argv[]){
 
-    signal(SIGINT, signal_handler);
+    struct sigaction act;
+    memset(&act, 0, sizeof(act));
+    act.sa_handler = signal_handler;
+    act.sa_flags = 0;
+    sigaction(SIGINT, &act, NULL);
 
     char * host;
     char * mode;
@@ -156,10 +221,6 @@ int main(int argc, char * argv[]){
     }
     // dir 확인 : send 에서 (recv는 없으면 생성)
 
-
-    //printf("\nhost: %s,  mode: %s,  filepath: %s,  port: %d,  idnum: %s\n\n", 
-    //          host, mode, filepath, port, idnum);
-
     // connection
     conn_fd = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in addr;
@@ -175,7 +236,6 @@ int main(int argc, char * argv[]){
         exit(EXIT_FAILURE);
     }
 
-
     if(strcmp(mode, "send") == 0){
         send_routine(idnum, filepath);
     }
@@ -183,5 +243,12 @@ int main(int argc, char * argv[]){
         recv_routine(idnum, filepath);
     }
 
+    pthread_mutex_lock(&lock);
+    while(end == 0 || flag == 1){
+        pthread_cond_wait(&wait_end, &lock);
+    }
+    pthread_mutex_unlock(&lock);
+
+    close(conn_fd);
     exit(EXIT_SUCCESS);
 }

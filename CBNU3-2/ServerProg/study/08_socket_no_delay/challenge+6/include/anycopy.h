@@ -2,7 +2,6 @@
 #include <stdint.h>
 #include <pthread.h>
 
-
 typedef enum { SEND, RECV, READY, DATA, ERROR, OK } header_type ;
 
 // state:  WAIT, COUPLED, TIMEOUT 
@@ -16,6 +15,9 @@ typedef struct user_node_t{
     int conn_fd;
     int mode;
     uint8_t idnum[6];
+
+    uint8_t * content;
+    uint32_t content_len;
     time_t timestamp;
 
     pthread_mutex_t lock;
@@ -30,7 +32,5 @@ typedef struct user_node_t user_node ;
 
 user_node * add_user (user_node ** user_list, uint8_t idnum[6], int conn_fd, int mode) ;
 user_node * find_user (user_node ** user_list, uint8_t idnum[6], int mode) ;
-
-// todo - timeout: revise
-int delete_user (user_node ** user_list, char * username) ;
+int delete_user (user_node ** user_list, uint8_t idnum[6], int mode) ;
 

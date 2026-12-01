@@ -15,12 +15,18 @@
 #define MAXUSER 10
 
 user_node ** user_list;
+volatile sig_atomic_t end = 0;
+pthread_mutex_t user_lock = PTHREAD_MUTEX_INITIALIZER;
+
 
 int send_bytes(int conn_fd, char * buf, int bytes){
     ssize_t current = 0, temp = 0;
     while(current < bytes){
         temp = send(conn_fd, buf+current, bytes-current, 0);
-        if(temp <  0) {perror("send"); return -1;}
+        if(temp <  0) {
+            printf("conn_fd : %d, buf: %s, bytes: %d\n",
+                    conn_fd, buf, bytes);
+            perror("send"); return -1;}
         if(temp == 0) return 1;
         current += temp;
     }
@@ -43,13 +49,9 @@ int recv_header(int conn_fd, uint8_t idnum[6], msg_header * request){
 
     if(recv_bytes(conn_fd, (char *) &request->type,   1) < 0) return 1;
     if(recv_bytes(conn_fd, (char *) &request->length, 4) < 0) return 1;
-    uint32_t request_length = ntohl(request->length);
-
-    if(recv_bytes(conn_fd, idnum, request_length) < 0) return 1;
 
     //printf("request.type: %d, request.len: %d, idnum: %s\n", 
     //        request->type, request->length, idnum );
-
     return 0;
 }
 
@@ -59,27 +61,38 @@ int send_header(int conn_fd, int state){
     send_bytes(conn_fd, (char *) &response.type, 1);
 }
 
-// 여기서 탈출할 때 conn_fd close 해야함 (생명주기맞춰서)
+
 void * thread_routine(void * args) {
 
     int conn_fd = *((int *)args);
 
-    // SEND, RECV => 받고 OK 혹은 ERROR 
+    // SEND, RECV => 받고 OK 혹은 ERROR (sign-in)
     msg_header request;
     uint8_t idnum[6] = {0};
-    if (recv_header(conn_fd, idnum, &request) == 1){
+    if (recv_header(conn_fd, idnum, &request) == 1) {
         send_header(conn_fd, ERROR);
         printf("connection error - fd: %d\n", conn_fd);
         close(conn_fd);
-        return NULL; // close connection
+        return NULL; 
     }
+    uint32_t request_len = ntohl(request.length);
+    if(request.type != RECV && request.type != SEND || 
+       recv_bytes(conn_fd, idnum, request_len) < 0 ) 
+    {
+        send_header(conn_fd, ERROR);
+        printf("sign in error - fd: %d\n", conn_fd);
+        close(conn_fd);
+        return NULL; 
+    } // signin payload == idnum[6]
 
     // todo : waiting (cond var)
     // 리스트순회하면서 같은 id 있는지 보고 없으면 기다림
+    pthread_mutex_lock(&user_lock);
     user_node * i;
+    user_node * j;
     if((i = add_user(user_list, idnum, conn_fd, request.type)) != NULL) {
         send_header(conn_fd, OK);
-        user_node * j = find_user(user_list, idnum, !request.type);
+        j = find_user(user_list, idnum, !request.type);
         // SEND 0,  RECV 1  => opposite mode = !type
 
         if(j != NULL) {
@@ -98,25 +111,75 @@ void * thread_routine(void * args) {
         }
     }
     else {
-        printf("same idnum already exists\n");
+        printf("[server] same idnum already exists\n\n");
         send_header(conn_fd, ERROR);
         close(conn_fd);
         return NULL;
     }
+    pthread_mutex_unlock(&user_lock);
 
     // todo : send READY msg
     send_header(conn_fd, READY);
 
+    // forwading : DATA msg (sender -> receiver)
+
     // todo : recv DATA msg : file len, contents
+    msg_header data_req;
+    data_req.type = DATA;
+
+    // todo : recv DATA msg + payload to receiver
+    if(request.type == SEND) {
+        if (recv_header(conn_fd, idnum, &data_req) == 1) {
+            send_header(conn_fd, ERROR);
+            printf("connection error - fd: %d\n", conn_fd);
+            close(conn_fd);
+            return NULL; 
+        }
+
+        uint32_t content_len = ntohl(data_req.length);
+        i->content_len = content_len + 1;
+        i->content = malloc(i->content_len);
+        if(recv_bytes(conn_fd, i->content, content_len + 1) < 0) 
+        {
+            send_header(conn_fd, ERROR);
+            printf("file receive error - fd: %d\n", conn_fd);
+            close(conn_fd);
+            return NULL; 
+        } // recv data payload == file contents
+
+        pthread_cond_signal(&j->wait_ready);
+        printf("[log] sender's content : %s", i->content);
+    }
 
     // todo : send DATA msg + payload to receiver
+    if(request.type == RECV){
+        
+        if(j->content == NULL){
+            pthread_mutex_lock(&i->lock);
+            while(j->content == NULL){
+                pthread_cond_wait(&i->wait_ready, &i->lock);
+            }
+            pthread_mutex_unlock(&i->lock);
+        }
 
+        send_bytes(conn_fd, (char *) &data_req.type, 1);
+        uint32_t send_len = htonl(j->content_len);
+        send_bytes(conn_fd, (char *) &send_len     , 4);
+        send_bytes(conn_fd, j->content, j->content_len + 1);
+
+        printf("[log] receiver's content : %s\n", j->content);
+    }
+
+    close(conn_fd);
+    free(args);
+    return NULL;
 }
 
 void signal_handler(int signum){
-    // 파일을 전송중이면 그게 끝날때까지 기다렸다가 닫아야 함
-    // volatile sig_atomic_t 
-    exit(1);
+
+    if(signum != SIGINT) return;
+    end = 1;
+
 }
 
 
@@ -139,9 +202,13 @@ int main(int argc, char * argv[]){
                 exit(EXIT_FAILURE);
         }
     }
-
-    printf("port : %d\n", port);
-    signal(SIGINT, signal_handler);
+    
+    // (signal) SA_RESTART ON => (sigaction) SA_RESTART OFF
+    struct sigaction act;
+    memset(&act, 0, sizeof(act));
+    act.sa_handler = signal_handler;
+    act.sa_flags = 0;
+    sigaction(SIGINT, &act, NULL);
 
     // connection
     int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -167,13 +234,22 @@ int main(int argc, char * argv[]){
         user_list[i] = malloc(sizeof(user_node_t));
     }
 
-    do {
+    while(end == 0) {
         int conn_fd = accept(listen_fd, NULL, NULL);
+        if (conn_fd < 0) {
+            if (end == 1) break;
+            continue;
+        }
+
         int * fd = malloc(sizeof(int));
         *fd = conn_fd;
 
         pthread_t conn_thread;
         pthread_create(&conn_thread, NULL, thread_routine, (void *)fd);
-    } while(1);
+        pthread_detach(conn_thread);
 
+    }
+
+    close(listen_fd);
+    exit(EXIT_SUCCESS);
 }
